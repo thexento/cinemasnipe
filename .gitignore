@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+
+# runtime state (tokens, persisted holds)
+config.json
+snipes.json
+
+# local-only workspace assets
+public/
