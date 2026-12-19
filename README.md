@@ -324,4 +324,4 @@ Runtime files (git-ignored): `config.json` (token override saved by `PUT /api/co
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+Cinemasnipe License — MIT-based with an ethical-use condition; see [LICENSE](./LICENSE).
