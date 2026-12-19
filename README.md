@@ -51,14 +51,7 @@ Each QFX seat record contains:
 | `is_booking_done` | `true` = paid/booked. |
 | `rate_card_group[0]` | Pricing group `{rate_card_id, tt_id, rc_g_id, rcg_c_id, tt_name}` echoed back when reserving. |
 
-Occupancy rules:
-
-- Free: `seat_reserve_type_id=1`, `is_booking_done=false`.
-- Held by someone: `seat_reserve_type_id=8`, `is_booking_done=false`.
-- Booked/paid: `is_booking_done=true`.
-- After release or expiry the seat returns to `seat_reserve_type_id=1` and is bookable again.
-
-The API maps this to `status`: `available` / `held` / `booked` / `gap` / `blocked`.
+Occupancy: free = `seat_reserve_type_id=1` + `is_booking_done=false`; held by someone = `srt=8`; booked/paid = `is_booking_done=true`; after release or expiry seats return to `srt=1`. The API maps this to `status`: `available` / `held` / `booked` / `gap` / `blocked`.
 
 ### Reserving seats
 
@@ -79,14 +72,9 @@ Plaintext payload:
   "newSeatLayout": [
     { "rate_card_id": 5, "tt_id": 3, "rc_g_id": 2, "rcg_c_id": 1, "tt_name": "Regular", "seat_type_id": 104, "status": false }
   ],
-  "schedule_show_id": 209388,
-  "reservation_id": 494573743,
-  "isVipOrBlockSeats": false,
-  "cinema_id": 9,
-  "gogo_ss_id": null,
-  "gogo_booking_type_id": 0,
-  "specialRequest": "",
-  "is_website": true
+  "schedule_show_id": 209388, "reservation_id": 494573743,
+  "isVipOrBlockSeats": false, "cinema_id": 9,
+  "gogo_ss_id": null, "gogo_booking_type_id": 0, "specialRequest": "", "is_website": true
 }
 ```
 
@@ -127,8 +115,7 @@ Server behaviour (verified against QFX):
    - Choose seats: preferred `seat_names` (case-insensitive, all-or-nothing) or auto-pick `pickBestSeats` (same type if requested, centred horizontally, ~58% back). If any preferred seat is unavailable, log it and auto-pick.
    - Build `seat_sets`: primary set + up to 6 backup clusters of the same seat type, ordered by distance to the primary cluster.
    - Reserve immediately: `{fast: true}` skips `reservation-details` before reserving (default 900 s timer), walks backup sets if a reserve attempt fails, and uses a fresh rid per attempt.
-5. **Hand over** — on success the snipe flips in place from `armed` → `active`, recording `snagged_at`, `snag_ms`, `snag_reserve_ms`. The hold engine takes over; the next health poll reads the real timer and amount.
-6. **Retry** — if the layout is not ready, seats are gone or reserve is rejected, the watch retries quickly (backoff ~250 ms up to 2.5 s). Poll errors back off from 600 ms up to 5 s.
+5. **Hand over** — on success the snipe flips in place from `armed` → `active`, recording `snagged_at`, `snag_ms`, `snag_reserve_ms`; the hold engine takes over and the next health poll reads the real timer/amount. If the layout is not ready, seats are gone or reserve is rejected, the watch retries quickly (~250 ms backoff up to 2.5 s; poll errors back off 600 ms → 5 s).
 
 Preferred seat names and seat type are matched against the live layout at drop time — the preview layout is only used for planning.
 
@@ -140,7 +127,7 @@ Preferred seat names and seat type are matched against the live layout at drop t
   - timer jumps above expected by >10 s → `payment_in_progress`; rid is frozen, expiry updated.
   - record gone (released/expired) → re-reserve. If status was `payment_in_progress`, the live seat layout is checked first to see whether seats ended up booked.
   - otherwise sync `expires_at`, `next_refresh_at` and `total_price` from QFX.
-- **`pay`** — fresh hold + new rid, `status: "paying"`, auto-refresh paused. Returns `pay_url`. If ≤300 s remain without payment starting, the engine refreshes and resumes automatically.
+- **`pay`** — fresh hold + new rid, `status: "paying"`, auto-refresh paused; returns `pay_url`. Auto-refreshes if ≤300 s remain without payment starting. If payment is already in progress, returns the snipe untouched with a note.
 - **`resume`** — re-enables auto-refresh. From `payment_in_progress` it starts a fresh hold/new rid first (the old payment session is consumed).
 - **Failures** — reserve retries back off `2s, 5s, 10s, 20s, 30s` with `status: "error"`; after >40 consecutive failures → `lost`.
 - **Stop** — `DELETE /api/snipes/:id?release=1` releases the current rid and removes the snipe. On an armed watch it aborts in-flight snag attempts and releases any hold made mid-flight.
@@ -191,16 +178,11 @@ JSON in/out. Errors: non-2xx + `{ "error": "…" }`. Unknown routes → `404 {"e
 
 ```json
 {
-  "seats": [
-    { "sl_id": 101, "name": "H8", "row": 7, "col": 10, "sst_id": 2,
-      "seat_type": "PLATINUM", "color": "#03b49f", "price": 540,
-      "status": "available", "reserve_type": 1 }
-  ],
-  "meta": {
-    "rows": 13, "cols": 23,
-    "seat_types": [{ "sst_id": 2, "seat_type": "PLATINUM", "color": "#03b49f", "price": 540, "count": 221 }],
-    "total": 235, "available": 113
-  }
+  "seats": [{ "sl_id": 101, "name": "H8", "row": 7, "col": 10, "sst_id": 2,
+    "seat_type": "PLATINUM", "color": "#03b49f", "price": 540,
+    "status": "available", "reserve_type": 1 }],
+  "meta": { "rows": 13, "cols": 23, "total": 235, "available": 113,
+    "seat_types": [{ "sst_id": 2, "seat_type": "PLATINUM", "color": "#03b49f", "price": 540, "count": 221 }] }
 }
 ```
 
@@ -214,21 +196,11 @@ JSON in/out. Errors: non-2xx + `{ "error": "…" }`. Unknown routes → `404 {"e
 
 ```json
 {
-  "movie_id": 3601,
-  "movie_title": "Jumanji: Open World",
-  "release_date": "2026-12-25",
-  "label": "Friday evening",
+  "movie_id": 3601, "movie_title": "Jumanji: Open World", "release_date": "2026-12-25", "label": "Friday evening",
   "watch": {
-    "cinema_ids": [9],
-    "screen_ids": [67],
-    "time_frame": "evening",
-    "date": "2026-12-25",
-    "seat_count": 2,
-    "seat_type": "PLATINUM",
-    "seat_names": ["H8", "H9"],
-    "format_order": ["Laser 3D Atmos", "2D"],
-    "cinema_label": "Jalma Cinemas",
-    "screen_label": "SCREEN 3"
+    "cinema_ids": [9], "screen_ids": [67], "time_frame": "evening", "date": "2026-12-25",
+    "seat_count": 2, "seat_type": "PLATINUM", "seat_names": ["H8", "H9"],
+    "format_order": ["Laser 3D Atmos", "2D"], "cinema_label": "Jalma Cinemas", "screen_label": "SCREEN 3"
   }
 }
 ```
@@ -242,20 +214,10 @@ JSON in/out. Errors: non-2xx + `{ "error": "…" }`. Unknown routes → `404 {"e
 
 ```json
 {
-  "ss_id": 209201,
-  "screen_id": 67,
-  "md_id": 12345,
-  "cinema_id": 9,
-  "seats": [101, 102],
-  "label": "Friday evening",
-  "meta": {
-    "movie_title": "Avengers: Doomsday",
-    "cinema_name": "Jalma Cinemas",
-    "screen_name": "SCREEN 3",
-    "date": "2026-12-19",
-    "time": "10:15",
-    "format": "Laser 3D Atmos"
-  }
+  "ss_id": 209201, "screen_id": 67, "md_id": 12345, "cinema_id": 9,
+  "seats": [101, 102], "label": "Friday evening",
+  "meta": { "movie_title": "Avengers: Doomsday", "cinema_name": "Jalma Cinemas", "screen_name": "SCREEN 3",
+    "date": "2026-12-19", "time": "10:15", "format": "Laser 3D Atmos" }
 }
 ```
 
