@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-and-smoke:
+    name: Syntax + API smoke (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Syntax check every backend module
+        run: |
+          for f in server.js $(find src -name '*.js' -print | sort); do
+            node --check "$f"
+          done
+          echo "syntax OK"
+
+      - name: Network-free API smoke test
+        run: |
+          node <<'NODE'
+          "use strict";
+          const assert = require("assert");
+          const { createServer } = require("./src/app");
+          const { asDropPreviewLayout } = require("./src/qfx/seats");
+
+          (async () => {
+            // 1. Drop-preview layout normalisation: every real seat open, gaps kept.
+            const preview = asDropPreviewLayout({
+              seats: [
+                { sl_id: 1, name: "A1", status: "booked", reserve_type: 4 },
+                { sl_id: 2, name: "A2", status: "held", reserve_type: 8 },
+                { sl_id: 3, name: null, status: "gap", reserve_type: 2 },
+                { sl_id: 4, name: "A3", status: "available", reserve_type: 1 },
+              ],
+              meta: {
+                rows: 1,
+                cols: 4,
+                total: 3,
+                available: 1,
+                seat_types: [{ sst_id: 1, seat_type: "PLATINUM", price: 500, count: 3 }],
+              },
+            });
+            assert.deepStrictEqual(
+              preview.seats.map((s) => s.status),
+              ["available", "available", "gap", "available"]
+            );
+            assert.deepStrictEqual(
+              preview.seats.map((s) => s.reserve_type),
+              [1, 1, 2, 1]
+            );
+            assert.strictEqual(preview.meta.total, 3);
+            assert.strictEqual(preview.meta.available, 3);
+            assert.strictEqual(preview.meta.seat_types.length, 1);
+
+            // 2. Boot the HTTP dispatcher only (no engine, no QFX network calls).
+            const server = createServer();
+            await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const base = `http://127.0.0.1:${server.address().port}`;
+            const call = async (pathname, options = {}) => {
+              const res = await fetch(base + pathname, options);
+              return { status: res.status, body: await res.json() };
+            };
+            const json = (method, body) => ({
+              method,
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            });
+
+            try {
+              let r = await call("/api/config");
+              assert.strictEqual(r.status, 200);
+              assert.strictEqual(r.body.has_token, true);
+              assert.strictEqual(r.body.using_default, true);
+
+              r = await call("/api/snipes");
+              assert.strictEqual(r.status, 200);
+              assert.ok(Array.isArray(r.body.snipes));
+              assert.strictEqual(typeof r.body.server_time, "number");
+
+              r = await call("/api/screen-layout");
+              assert.strictEqual(r.status, 400);
+
+              r = await call("/api/seats");
+              assert.strictEqual(r.status, 400);
+
+              r = await call("/api/seat-sets/preview", json("POST", { seats: [] }));
+              assert.strictEqual(r.status, 400);
+
+              r = await call("/api/drops", json("POST", {}));
+              assert.strictEqual(r.status, 400);
+              assert.strictEqual(r.body.error, "movie_id is required");
+
+              r = await call("/api/snipes", json("POST", {}));
+              assert.strictEqual(r.status, 400);
+
+              r = await call("/api/snipes/999999/pay", { method: "POST" });
+              assert.strictEqual(r.status, 404);
+
+              r = await call("/api/snipes/999999/resume", { method: "POST" });
+              assert.strictEqual(r.status, 404);
+
+              r = await call("/api/snipes/999999", { method: "DELETE" });
+              assert.strictEqual(r.status, 404);
+
+              r = await call("/api/unknown");
+              assert.strictEqual(r.status, 404);
+              assert.strictEqual(r.body.error, "not found");
+
+              console.log("API smoke test passed");
+            } finally {
+              await new Promise((resolve) => server.close(resolve));
+            }
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          NODE
